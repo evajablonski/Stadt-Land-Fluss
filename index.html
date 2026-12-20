@@ -1377,6 +1377,74 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     }
     .rev-note { font-size: 0.72rem; color: var(--ink-muted); }
 
+    .rev-row.disputed {
+      background: rgba(252, 243, 203, 0.72);
+    }
+    .dispute-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1.5px dashed var(--line-dash);
+      background: transparent;
+      color: var(--ink-muted);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 0.85rem;
+      flex-shrink: 0;
+      transition: all 0.14s;
+    }
+    .dispute-btn:hover { border-color: var(--stamp-amber); color: var(--stamp-amber); background: var(--stamp-amber-soft); }
+    .dispute-btn.active { border-style: solid; border-color: var(--stamp-amber); background: #f9e39c; color: #5c4106; }
+    .lookup-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 1px solid var(--line);
+      background: var(--paper-soft);
+      color: var(--ink-muted);
+      font-size: 0.7rem;
+      font-weight: 800;
+      text-decoration: none;
+      margin-left: 6px;
+      vertical-align: middle;
+      transition: border-color 0.14s, color 0.14s, background 0.14s;
+    }
+    .lookup-link:hover { border-color: var(--ink); color: var(--ink); background: var(--col-0); }
+    .dispute-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #f9e39c;
+      border: 1px solid #d7b74f;
+      color: #5c4106;
+      font-size: 0.68rem;
+      font-weight: 800;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .dispute-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: #fcf1cc;
+      border: 1.5px solid #d7b74f;
+      border-radius: 3px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-size: 0.86rem;
+      color: #543b06;
+    }
+    .dispute-bar.active { display: flex; }
+
     .mark-btn {
       width: 30px;
       height: 30px;
@@ -1963,6 +2031,11 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
               <strong>Korrektur-Stift:</strong> Mit dem Kreis rechts (✓ / ✗) lässt sich jede Antwort sofort anerkennen oder durchstreichen — die Punkte werden für die ganze Klasse neu berechnet.
             </div>
 
+            <div class="dispute-bar" id="review-dispute-bar">
+              <span id="review-dispute-text"></span>
+              <button class="btn btn-sm" id="btn-toggle-dispute-filter">Nur angezweifelte zeigen</button>
+            </div>
+
             <div class="review-grid" id="review-grid"></div>
 
             <div class="action-footer">
@@ -2236,6 +2309,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     let lastStopKey = '';
     let lastRollKey = '';
     let currentView = 'home';
+    let reviewOnlyDisputed = false;
 
     function createInitialState() {
       return {
@@ -2268,6 +2342,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
         submissions: {},
         overrides: {},
         merges: {},
+        disputes: {},
+        resolvedDisputes: {},
         history: [],
         lastEval: null,
         gameFinished: false
@@ -3071,6 +3147,28 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     /* ============================================================
        RENDER: REVIEW VIEW
     ============================================================ */
+    function getDisputeList(roundNum, cat, playerId) {
+      return G.disputes?.[roundNum]?.[cat]?.[playerId] || [];
+    }
+    function isDisputeResolved(roundNum, cat, playerId) {
+      return !!G.resolvedDisputes?.[roundNum]?.[cat]?.[playerId];
+    }
+    function countOpenDisputes(roundNum) {
+      let total = 0;
+      const byCat = G.disputes?.[roundNum] || {};
+      Object.entries(byCat).forEach(([cat, byPid]) => {
+        Object.entries(byPid || {}).forEach(([pid, list]) => {
+          if (Array.isArray(list) && list.length > 0 && !isDisputeResolved(roundNum, cat, pid)) total++;
+        });
+      });
+      return total;
+    }
+    function lookupUrl(word) {
+      const isEn = G.config.presetId === 'english' || G.config.presetId === 'eng_culture';
+      const base = isEn ? 'https://en.wikipedia.org/w/index.php?search=' : 'https://de.wikipedia.org/w/index.php?search=';
+      return base + encodeURIComponent(word);
+    }
+
     function renderReviewView() {
       hideStopOverlay();
       switchView('review');
@@ -3088,13 +3186,38 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
           ? ` · <strong>+5 STOPP-Bonus</strong> an ${esc(res.stopBonusAward.playerName)}!`
           : ` · STOPP-Bonus an ${esc(res.stopBonusAward.playerName)} entfällt (nicht alle Antworten gültig).`)
         : '';
-      $('review-host-hint').innerHTML = `<strong>Korrektur-Stift:</strong> Mit dem Kreis rechts (✓ / ✗) lässt sich jede Antwort sofort anerkennen oder durchstreichen — die Punkte werden für die ganze Klasse neu berechnet.${sbNote}`;
+      $('review-host-hint').innerHTML = `<strong>Korrektur-Stift:</strong> Mit dem Kreis rechts (✓ / ✗) lässt sich jede Antwort sofort anerkennen oder durchstreichen — die Punkte werden für die ganze Klasse neu berechnet. Mit <strong>?</strong> kannst du einen Begriff bei Bedarf in Wikipedia nachschlagen.${sbNote}`;
       $('review-host-hint').style.display = (isHost || res.stopBonusAward) ? 'block' : 'none';
-      if (!isHost && res.stopBonusAward) {
-        $('review-host-hint').innerHTML = res.stopBonusAward.granted
-          ? `<strong>STOPP-Bonus:</strong> ${esc(res.stopBonusAward.playerName)} erhält <strong>+5 Extra-Punkte</strong> für das erste STOPP!`
-          : `<strong>STOPP-Bonus:</strong> Für ${esc(res.stopBonusAward.playerName)} gab es diesmal keinen Bonus (nicht alle Felder gültig).`;
+      if (!isHost) {
+        const hintParts = ['<strong>Mitprüfen:</strong> Tippe auf <strong>!</strong> neben einer fremden Antwort, um sie anonym zum kurzen Nachprüfen zu markieren.'];
+        if (res.stopBonusAward) {
+          hintParts.push(res.stopBonusAward.granted
+            ? `<strong>STOPP-Bonus:</strong> ${esc(res.stopBonusAward.playerName)} erhält <strong>+5 Extra-Punkte</strong>!`
+            : `<strong>STOPP-Bonus:</strong> Für ${esc(res.stopBonusAward.playerName)} gab es diesmal keinen Bonus.`);
+        }
+        $('review-host-hint').innerHTML = hintParts.join(' ');
+        $('review-host-hint').style.display = 'block';
       }
+
+      // Dispute-Zusammenfassungsleiste (nur sichtbar wenn mindestens 1 Begriff angezweifelt wurde)
+      const openDisputes = countOpenDisputes(res.round);
+      const dBar = $('review-dispute-bar');
+      if (dBar) {
+        if (openDisputes > 0 || reviewOnlyDisputed) {
+          dBar.classList.add('active');
+          $('review-dispute-text').innerHTML = openDisputes > 0
+            ? `<strong>${openDisputes} ${openDisputes === 1 ? 'Begriff wurde' : 'Begriffe wurden'} von der Klasse angezweifelt</strong> — bitte kurz gemeinsam klären.`
+            : 'Alle angezweifelten Begriffe wurden geklärt.';
+          const fBtn = $('btn-toggle-dispute-filter');
+          if (fBtn) {
+            fBtn.style.display = isHost ? 'inline-flex' : 'none';
+            fBtn.textContent = reviewOnlyDisputed ? 'Alle Begriffe zeigen' : 'Nur angezweifelte zeigen';
+          }
+        } else {
+          dBar.classList.remove('active');
+        }
+      }
+
       $('btn-to-leaderboard').style.display = isHost ? 'inline-flex' : 'none';
       $('review-wait-host').style.display = isHost ? 'none' : 'inline';
       $('review-bar-info').textContent = isHost ? 'Alles geprüft? Dann ab zur Rangliste!' : 'Änderungen der Spielleitung erscheinen sofort live.';
@@ -3105,6 +3228,11 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       G.config.categories.forEach((cat, idx) => {
         const catData = res.details[cat];
         if (!catData) return;
+
+        const visibleEntries = (isHost && reviewOnlyDisputed)
+          ? catData.entries.filter(e => getDisputeList(res.round, cat, e.playerId).length > 0 && !isDisputeResolved(res.round, cat, e.playerId))
+          : catData.entries;
+        if (isHost && reviewOnlyDisputed && visibleEntries.length === 0) return;
 
         const card = document.createElement('div');
         card.className = 'rev-card';
@@ -3117,7 +3245,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
           </div>
         `;
 
-        if (isHost && catData.similarPairs && catData.similarPairs.length > 0) {
+        if (isHost && !reviewOnlyDisputed && catData.similarPairs && catData.similarPairs.length > 0) {
           catData.similarPairs.forEach((pair, pIdx) => {
             html += `
               <div class="merge-strip">
@@ -3128,24 +3256,38 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
           });
         }
 
-        catData.entries.forEach(e => {
+        visibleEntries.forEach(e => {
           const pc = (e.points === 20 || e.points === 1) ? 'p-20' : e.points === 10 ? 'p-10' : e.points === 5 ? 'p-5' : 'p-0';
           const wordDisplay = e.raw ? esc(e.raw) : '<span style="color:#9ca3af;font-style:italic;">— leer —</span>';
           const canToggle = isHost && e.raw.length > 0;
+          const dList = getDisputeList(res.round, cat, e.playerId);
+          const resolved = isDisputeResolved(res.round, cat, e.playerId);
+          const isOpenDispute = dList.length > 0 && !resolved;
+          const iDisputed = dList.includes(myPlayerId);
+          const canDispute = !isHost && e.raw.length > 0 && e.playerId !== myPlayerId;
+          const disputeBadge = isOpenDispute
+            ? `<span class="dispute-pill" title="Von der Klasse zum Prüfen markiert">${dList.length}× prüfen</span>`
+            : '';
+          const wikiLink = (isHost && e.raw.length > 0)
+            ? `<a class="lookup-link" href="${lookupUrl(e.raw)}" target="_blank" rel="noopener noreferrer" title="In Wikipedia nachschlagen">?</a>`
+            : '';
+
           html += `
-            <div class="rev-row ${(!e.valid && e.raw) ? 'rejected' : ''}">
+            <div class="rev-row ${(!e.valid && e.raw) ? 'rejected' : ''} ${isOpenDispute ? 'disputed' : ''}">
               <div class="rev-who" title="${esc(e.playerName)}">
                 ${monoChipHTML({ name: e.playerName, color: e.color })}
                 <span class="nm">${esc(e.playerName)}</span>
               </div>
               <div class="rev-mid">
-                <div class="rev-word">${wordDisplay}</div>
+                <div class="rev-word">${wordDisplay}${wikiLink}${disputeBadge}</div>
                 <div class="rev-note">${esc(e.note)}</div>
               </div>
               <span class="pts-ring ${pc}">+${e.points}</span>
               ${canToggle
                 ? `<button class="mark-btn ${e.valid ? 'on' : 'off'}" data-pid="${esc(e.playerId)}" title="${e.valid ? 'Durchstreichen' : 'Anerkennen'}">${e.valid ? '✓' : '✗'}</button>`
-                : `<div style="width:30px;flex-shrink:0;"></div>`}
+                : (canDispute
+                  ? `<button class="dispute-btn ${iDisputed ? 'active' : ''}" data-dispute-pid="${esc(e.playerId)}" title="${iDisputed ? 'Markierung zurücknehmen' : 'Begriff anzweifeln (anonym)'}">!</button>`
+                  : `<div style="width:30px;flex-shrink:0;"></div>`)}
             </div>
           `;
         });
@@ -3161,6 +3303,12 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
               mergeAnswers(res.round, cat, pair.aId, pair.bId, pair.aKey);
             };
           });
+        } else {
+          card.querySelectorAll('.dispute-btn').forEach(btn => {
+            btn.onclick = () => {
+              sendToHost({ type: 'DISPUTE', round: res.round, cat, targetPlayerId: btn.dataset.disputePid, playerId: myPlayerId });
+            };
+          });
         }
         grid.appendChild(card);
       });
@@ -3173,6 +3321,12 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       if (!G.overrides[roundNum]) G.overrides[roundNum] = {};
       if (!G.overrides[roundNum][cat]) G.overrides[roundNum][cat] = {};
       G.overrides[roundNum][cat][playerId] = !entry.valid;
+      // Mark any open dispute for this entry as resolved once host makes a decision
+      if (getDisputeList(roundNum, cat, playerId).length > 0) {
+        if (!G.resolvedDisputes[roundNum]) G.resolvedDisputes[roundNum] = {};
+        if (!G.resolvedDisputes[roundNum][cat]) G.resolvedDisputes[roundNum][cat] = {};
+        G.resolvedDisputes[roundNum][cat][playerId] = true;
+      }
       G.lastEval = evaluateRound(roundNum);
       commitRoundToHistory(G.lastEval);
       syncState();
@@ -3515,6 +3669,29 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
         if (Number(msg.round) !== G.round) return;
         recordSubmission(G.round, msg.playerId, msg.answers || {});
         checkAllSubmitted();
+        return;
+      }
+      if (msg.type === 'DISPUTE') {
+        const rn = Number(msg.round);
+        if (rn !== G.round || G.phase !== 'review') return;
+        const cat = String(msg.cat || '');
+        const targetId = String(msg.targetPlayerId || '');
+        const reporterId = String(msg.playerId || '');
+        if (!cat || !targetId || !reporterId || targetId === reporterId) return;
+        if (!G.disputes[rn]) G.disputes[rn] = {};
+        if (!G.disputes[rn][cat]) G.disputes[rn][cat] = {};
+        const cur = G.disputes[rn][cat][targetId] || [];
+        const i = cur.indexOf(reporterId);
+        if (i >= 0) cur.splice(i, 1);
+        else {
+          cur.push(reporterId);
+          // Re-open if a fresh dispute comes in
+          if (G.resolvedDisputes[rn]?.[cat]?.[targetId]) delete G.resolvedDisputes[rn][cat][targetId];
+        }
+        G.disputes[rn][cat][targetId] = cur;
+        syncState();
+        renderReviewView();
+        return;
       }
     }
 
@@ -3648,6 +3825,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       G.phase = 'rolling'; G.rollStartedAt = Date.now(); G.rollDurationMs = 1600;
       G.players.forEach(p => { p.progressFilled = 0; });
       G.submissions[G.round] = {}; G.overrides[G.round] = {}; G.merges[G.round] = {};
+      G.disputes[G.round] = {}; G.resolvedDisputes[G.round] = {};
+      reviewOnlyDisputed = false;
       myAnswers = {};
       const sheet = $('pad-sheet'); if (sheet) sheet.dataset.round = '';
       syncState(); renderCurrentPhase();
@@ -3765,6 +3944,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       if (role !== 'host') return;
       clearTimers();
       G.round = 0; G.usedLetters = []; G.history = []; G.submissions = {}; G.overrides = {}; G.merges = {};
+      G.disputes = {}; G.resolvedDisputes = {}; reviewOnlyDisputed = false;
       G.lastEval = null; G.stopInfo = null; G.gameFinished = false;
       G.players.forEach(p => { p.score = 0; p.lastRoundScore = 0; p.prevRank = 1; p.progressFilled = 0; });
       G.phase = 'lobby';
@@ -3904,6 +4084,12 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       $('btn-stop').onclick = handleStopClick;
       $('btn-host-force-stop').onclick = () => { if (role === 'host') triggerStop(myPlayerId, 'Spielleitung', 'stop'); };
       $('btn-to-leaderboard').onclick = openLeaderboard;
+      if ($('btn-toggle-dispute-filter')) {
+        $('btn-toggle-dispute-filter').onclick = () => {
+          reviewOnlyDisputed = !reviewOnlyDisputed;
+          renderReviewView();
+        };
+      }
       $('btn-back-review').onclick = () => { if (role === 'host') { G.phase = 'review'; syncState(); renderReviewView(); } };
       $('btn-next-round').onclick = startNewRound;
       $('btn-new-game').onclick = resetGameForRematch;
